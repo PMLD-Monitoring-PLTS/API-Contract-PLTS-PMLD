@@ -2,8 +2,8 @@ openapi: 3.0.3
 info:
   title: Sistem Monitoring PLTS - API Contract
   description: >
-    Dokumentasi API Contract untuk sistem monitoring PLTS.
-  version: 1.1.0
+    Dokumentasi API Contract untuk sistem monitoring PLTS berbasis Web Dashboard dan Telegram Bot.
+  version: 1.2.0
 servers:
   - url: http://localhost:3000/api/v1
     description: Development Server (Local)
@@ -11,8 +11,10 @@ servers:
     description: Production Server
 
 tags:
+  - name: Auth
+    description: Autentikasi Superadmin Web Dashboard (JWT Token)
   - name: Telemetry
-    description: Ingestion Raw Data 9 Metrik Sensor dari ESP8266, serta query data realtime & history untuk Web Dashboard
+    description: Ingestion Raw Data 9 Metrik Sensor dari ESP8266, query data realtime & history, serta ekspor file CSV untuk Web Dashboard
   - name: Alerting & Thresholds
     description: Manajemen Tresholds Safe Limit Sensor & Log Peringatan
   - name: Telegram Bot
@@ -21,7 +23,54 @@ tags:
     description: Health-check kondisi sistem/device
 
 paths:
-  # TELEMETRY (INGEST + QUERY)
+  # ============================================================
+  # AUTHENTICATION
+  # ============================================================
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Login Superadmin
+      description: Login menggunakan email dan password untuk mendapatkan JWT Bearer token yang digunakan mengakses endpoint dashboard.
+      operationId: loginSuperadmin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Login Berhasil
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '400':
+          $ref: '#/components/responses/400BadRequest'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Logout
+      description: Logout dari sesi aktif dengan memvalidasi JWT Bearer token.
+      operationId: logoutSuperadmin
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Logout Berhasil
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LogoutResponse'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+
+  # ============================================================
+  # TELEMETRY (INGEST + QUERY + EXPORT)
+  # ============================================================
   /telemetry/ingest:
     post:
       tags: [Telemetry]
@@ -53,8 +102,10 @@ paths:
     get:
       tags: [Telemetry]
       summary: Fetch Data Realtime
-      description: Mengambil 9 metrik sensor terkini untuk ditampilkan pada Web Dashboard.
+      description: Mengambil 9 metrik sensor terkini untuk ditampilkan pada Web Dashboard. Memerlukan autentikasi JWT.
       operationId: getLatestTelemetry
+      security:
+        - BearerAuth: []
       responses:
         '200':
           description: Data Realtime Berhasil Diambil
@@ -62,6 +113,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RealtimeResponse'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '404':
+          description: Belum ada data telemetri yang tersedia
+          content:
+            application/json:
+              example:
+                detail: Belum ada data telemetri yang tersedia.
 
   /telemetry/history:
     get:
@@ -69,8 +128,10 @@ paths:
       summary: Fetch Riwayat Data (Grafik Tren)
       description: >
         Mengambil data historis (voltage, current, power)
-        untuk membuat grafik tren panel/beban/baterai.
+        untuk membuat grafik tren panel/beban/baterai. Memerlukan autentikasi JWT.
       operationId: getTelemetryHistory
+      security:
+        - BearerAuth: []
       parameters:
         - name: from
           in: query
@@ -79,7 +140,7 @@ paths:
         - name: to
           in: query
           schema: { type: string, format: date-time }
-          description: Batas akhir rentang waktu. Default sekarang.
+          description: Batas akhir rentang waktu. Default sekarang (WIB).
         - name: interval
           in: query
           schema:
@@ -100,8 +161,60 @@ paths:
                 $ref: '#/components/schemas/HistoryResponse'
         '400':
           $ref: '#/components/responses/400BadRequest'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
 
+  /telemetry/export/csv:
+    get:
+      tags: [Telemetry]
+      summary: Download Riwayat Data Telemetri (CSV)
+      description: >
+        Mengekspor data telemetri historis dari database dalam format file CSV.
+        Dilindungi autentikasi JWT Bearer token.
+        Default rentang waktu adalah 7 hari terakhir jika parameter `from` tidak ditentukan.
+      operationId: exportTelemetryCsv
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+          description: Batas awal rentang waktu. Default 7 hari sebelum `to`.
+          example: "2026-11-11T00:00:00+07:00"
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+          description: Batas akhir rentang waktu. Default waktu saat ini (WIB).
+          example: "2026-11-18T23:59:59+07:00"
+      responses:
+        '200':
+          description: File CSV berhasil digenerate dan dialirkan sebagai attachment unduhan.
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+              example: 'attachment; filename=telemetry_20261118_235959.csv'
+            Access-Control-Expose-Headers:
+              schema:
+                type: string
+              example: 'Content-Disposition'
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
+              example: |
+                timestamp,device_id,load_voltage_panel,current_panel,power_panel,load_voltage_beban,current_beban,power_beban,load_voltage_baterai,current_baterai,power_baterai
+                2026-11-18T10:43:47+07:00,ESP8266_PLTS_01,13.07,1349.91,17.65,5.24,402.98,2.11,13.20,-937.60,-12.38
+                2026-11-18T10:45:58+07:00,ESP8266_PLTS_01,14.68,1209.30,17.75,5.41,297.52,1.61,12.31,-443.95,-5.47
+        '400':
+          $ref: '#/components/responses/400BadRequest'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+
+  # ============================================================
   # ALERTING & THRESHOLDS
+  # ============================================================
   /alerts/config:
     get:
       tags: [Alerting & Thresholds]
@@ -161,7 +274,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/AlertsLogResponse'
 
+  # ============================================================
   # SYSTEM
+  # ============================================================
   /system/status:
     get:
       tags: [System]
@@ -175,7 +290,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/SystemStatusResponse'
 
+  # ============================================================
   # TELEGRAM BOT
+  # ============================================================
   /telegram/webhook:
     post:
       tags: [Telegram Bot]
@@ -236,6 +353,11 @@ components:
       in: header
       name: X-Device-API-Key
       description: Dipakai ESP8266 saat mengirim data telemetri.
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT Access Token untuk Web Dashboard. Diperoleh melalui endpoint `POST /auth/login`.
     ServiceKeyAuth:
       type: apiKey
       in: header
@@ -258,6 +380,43 @@ components:
         message:
           type: string
 
+    # ---------- Auth ----------
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          example: "admin@plts.com"
+        password:
+          type: string
+          example: "Admin@PLTS2026!"
+
+    LoginResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [success]
+        access_token:
+          type: string
+          example: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+        token_type:
+          type: string
+          enum: [bearer]
+          example: "bearer"
+
+    LogoutResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [success]
+        message:
+          type: string
+          example: "Logout berhasil."
+
     # ---------- Telemetry ----------
     ElectricalReading:
       type: object
@@ -265,7 +424,7 @@ components:
       properties:
         voltage: { type: number, format: float, description: Volt (V), example: 13.65 }
         current: { type: number, format: float, description: "mA. Boleh negatif khusus baterai (discharge).", example: 1021.90 }
-        power: { type: number, format: float, description: "mW. Boleh negatif khusus baterai (discharge).", example: 13854 }
+        power: { type: number, format: float, description: "W atau mW. Boleh negatif khusus baterai (discharge).", example: 13.85 }
 
     TelemetryMetrics:
       type: object
@@ -275,24 +434,24 @@ components:
         beban: { $ref: '#/components/schemas/ElectricalReading' }
         baterai: { $ref: '#/components/schemas/ElectricalReading' }
       example:
-        panel: { voltage: 13.65, current: 1021.90, power: 13854 }
-        beban: { voltage: 5.11, current: 292.30, power: 1488 }
-        baterai: { voltage: 13.44, current: -840, power: 11306 }
+        panel: { voltage: 13.65, current: 1021.90, power: 13.85 }
+        beban: { voltage: 5.11, current: 292.30, power: 1.49 }
+        baterai: { voltage: 13.44, current: -840, power: -11.29 }
 
     IngestRequest:
       type: object
       required: [device_id, timestamp, metrics]
       properties:
         device_id: { type: string, example: ESP8266_PLTS_01 }
-        timestamp: { type: string, format: date-time, example: "2025-06-22T13:46:00Z" }
+        timestamp: { type: string, format: date-time, example: "2026-11-18T10:43:47+07:00" }
         metrics: { $ref: '#/components/schemas/TelemetryMetrics' }
       example:
         device_id: ESP8266_PLTS_01
-        timestamp: "2025-06-22T13:46:00Z"
+        timestamp: "2026-11-18T10:43:47+07:00"
         metrics:
-          panel: { voltage: 13.65, current: 1021.90, power: 13854 }
-          beban: { voltage: 5.11, current: 292.30, power: 1488 }
-          baterai: { voltage: 13.44, current: -840, power: 11306 }
+          panel: { voltage: 13.65, current: 1021.90, power: 13.85 }
+          beban: { voltage: 5.11, current: 292.30, power: 1.49 }
+          baterai: { voltage: 13.44, current: -840, power: -11.29 }
 
     RealtimeResponse:
       type: object
@@ -312,11 +471,11 @@ components:
       example:
         status: success
         data:
-          panel: { voltage: 13.65, current: 1021.90, power: 13854 }
-          beban: { voltage: 5.11, current: 292.30, power: 1488 }
-          baterai: { voltage: 13.44, current: -840, power: 11306 }
+          panel: { voltage: 13.65, current: 1021.90, power: 13.85 }
+          beban: { voltage: 5.11, current: 292.30, power: 1.49 }
+          baterai: { voltage: 13.44, current: -840, power: -11.29 }
           system_status: normal
-          last_updated: "2025-06-22T13:46:00Z"
+          last_updated: "2026-11-18T10:43:47+07:00"
 
     HistoryPoint:
       type: object
@@ -327,10 +486,10 @@ components:
         beban: { $ref: '#/components/schemas/ElectricalReading' }
         baterai: { $ref: '#/components/schemas/ElectricalReading' }
       example:
-        timestamp: "2025-06-22T13:40:00Z"
-        panel: { voltage: 13.60, current: 950.00, power: 12920 }
-        beban: { voltage: 5.02, current: 290.00, power: 1456 }
-        baterai: { voltage: 13.40, current: -700, power: 9380 }
+        timestamp: "2026-11-18T10:40:00+07:00"
+        panel: { voltage: 13.60, current: 950.00, power: 12.92 }
+        beban: { voltage: 5.02, current: 290.00, power: 1.46 }
+        baterai: { voltage: 13.40, current: -700, power: -9.38 }
 
     HistoryResponse:
       type: object
@@ -349,17 +508,17 @@ components:
         status: success
         data:
           interval: 10m
-          from: "2025-06-21T13:40:00Z"
-          to: "2025-06-22T13:40:00Z"
+          from: "2026-11-17T10:40:00+07:00"
+          to: "2026-11-18T10:40:00+07:00"
           points:
-            - timestamp: "2025-06-22T13:30:00Z"
-              panel: { voltage: 13.60, current: 950.00, power: 12920 }
-              beban: { voltage: 5.02, current: 290.00, power: 1456 }
-              baterai: { voltage: 13.40, current: -700, power: 9380 }
-            - timestamp: "2025-06-22T13:40:00Z"
-              panel: { voltage: 13.65, current: 1021.90, power: 13854 }
-              beban: { voltage: 5.11, current: 292.30, power: 1488 }
-              baterai: { voltage: 13.44, current: -840, power: 11306 }
+            - timestamp: "2026-11-18T10:30:00+07:00"
+              panel: { voltage: 13.60, current: 950.00, power: 12.92 }
+              beban: { voltage: 5.02, current: 290.00, power: 1.46 }
+              baterai: { voltage: 13.40, current: -700, power: -9.38 }
+            - timestamp: "2026-11-18T10:40:00+07:00"
+              panel: { voltage: 13.65, current: 1021.90, power: 13.85 }
+              beban: { voltage: 5.11, current: 292.30, power: 1.49 }
+              baterai: { voltage: 13.44, current: -840, power: -11.29 }
 
     # ---------- Thresholds & Alerts ----------
     ThresholdLevel:
@@ -458,7 +617,7 @@ components:
             status: fail
             message: Format data yang dikirim tidak sesuai spesifikasi.
     401Unauthorized:
-      description: API Key / Secret Token tidak valid
+      description: Kredensial tidak valid (API Key / JWT Token / Secret Token)
       content:
         application/json:
           schema:
