@@ -219,7 +219,9 @@ paths:
     get:
       tags: [Alerting & Thresholds]
       summary: Get Setting Ambang Batas Alert
-      description: Melihat batas aman (warning & critical) parameter PLTS saat ini.
+      description: Melihat batas aman (warning & critical) parameter PLTS saat ini. Memerlukan autentikasi JWT.
+      security:
+        - BearerAuth: []
       responses:
         '200':
           description: Data Threshold Berhasil Diambil
@@ -227,11 +229,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ThresholdsResponse'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
     put:
       tags: [Alerting & Thresholds]
       summary: Update Ambang Batas Alert
       description: >
         Mengubah batas peringatan agar server tahu kapan harus memicu notifikasi ke Telegram.
+        Memerlukan autentikasi JWT.
+      security:
+        - BearerAuth: []
       requestBody:
         required: true
         content:
@@ -247,12 +254,16 @@ paths:
                 $ref: '#/components/schemas/ThresholdsResponse'
         '400':
           $ref: '#/components/responses/400BadRequest'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
 
   /alerts/log:
     get:
       tags: [Alerting & Thresholds]
       summary: Riwayat Alert yang Pernah Dikirim
-      description: Log historis notifikasi (warning/critical) untuk ditampilkan di Web Dashboard.
+      description: Log historis notifikasi (warning/critical) untuk ditampilkan di Web Dashboard. Memerlukan autentikasi JWT.
+      security:
+        - BearerAuth: []
       parameters:
         - name: from
           in: query
@@ -273,6 +284,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AlertsLogResponse'
+        '400':
+          $ref: '#/components/responses/400BadRequest'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
 
   # ============================================================
   # SYSTEM
@@ -281,7 +296,9 @@ paths:
     get:
       tags: [System]
       summary: Health-check Sistem & Device
-      description: Status koneksi device ESP8266 (online/last-seen). Dipakai bot untuk command `/status` dan indikator koneksi di dashboard.
+      description: Status koneksi device ESP8266 (online/last-seen). Dipakai bot untuk command `/status` dan indikator koneksi di dashboard. Memerlukan autentikasi JWT.
+      security:
+        - BearerAuth: []
       responses:
         '200':
           description: Status Sistem
@@ -289,6 +306,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SystemStatusResponse'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
 
   # ============================================================
   # TELEGRAM BOT
