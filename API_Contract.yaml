@@ -3,7 +3,7 @@ info:
   title: Sistem Monitoring PLTS - API Contract
   description: >
     Dokumentasi API Contract untuk sistem monitoring PLTS berbasis Web Dashboard dan Telegram Bot.
-  version: 1.2.0
+  version: 1.3.0
 servers:
   - url: http://localhost:3000/api/v1
     description: Development Server (Local)
@@ -12,13 +12,17 @@ servers:
 
 tags:
   - name: Auth
-    description: Autentikasi Superadmin Web Dashboard (JWT Token)
+    description: Autentikasi pengguna Web Dashboard (JWT Token). Logout dan ganti password mencabut token.
+  - name: Users
+    description: Manajemen pengguna (khusus admin). Role `admin` boleh mengubah ambang & mengelola user, `viewer` hanya membaca.
   - name: Telemetry
     description: Ingestion Raw Data 9 Metrik Sensor dari ESP8266, query data realtime & history, serta ekspor file CSV untuk Web Dashboard
   - name: Alerting & Thresholds
     description: Manajemen Tresholds Safe Limit Sensor & Log Peringatan
-  - name: Telegram Bot
-    description: Integrasi Webhook Notifikasi Automatic Alert & Command Bot
+  - name: Telegram Bot (internal)
+    description: >
+      Endpoint server-to-server untuk Telegram bot. Bot berjalan sebagai service terpisah (polling ke Telegram),
+      bukan webhook di backend. Backend menyimpan daftar chat penerima dan catatan pengiriman alert.
   - name: System
     description: Health-check kondisi sistem/device
 
@@ -29,8 +33,8 @@ paths:
   /auth/login:
     post:
       tags: [Auth]
-      summary: Login Superadmin
-      description: Login menggunakan email dan password untuk mendapatkan JWT Bearer token yang digunakan mengakses endpoint dashboard.
+      summary: Login
+      description: Login menggunakan email dan password untuk mendapatkan JWT Bearer token (berlaku 480 menit, tanpa refresh token).
       operationId: loginSuperadmin
       requestBody:
         required: true
@@ -45,16 +49,26 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/LoginResponse'
-        '400':
-          $ref: '#/components/responses/400BadRequest'
         '401':
-          $ref: '#/components/responses/401Unauthorized'
+          description: Email atau password salah
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+              example: { detail: "Email atau password salah." }
+        '403':
+          description: Akun dinonaktifkan admin
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+              example: { detail: "Akun tidak aktif." }
+        '422':
+          $ref: '#/components/responses/422ValidationError'
 
   /auth/logout:
     post:
       tags: [Auth]
       summary: Logout
-      description: Logout dari sesi aktif dengan memvalidasi JWT Bearer token.
+      description: Mencabut token yang dipakai. Request berikutnya dengan token yang sama ditolak 401 walaupun belum kedaluwarsa.
       operationId: logoutSuperadmin
       security:
         - BearerAuth: []
@@ -67,6 +81,111 @@ paths:
                 $ref: '#/components/schemas/LogoutResponse'
         '401':
           $ref: '#/components/responses/401Unauthorized'
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Profil pengguna yang sedang login
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Profil
+          content:
+            application/json:
+              example: { status: success, data: { id: 1, email: admin@plts.com, role: admin } }
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+
+  /auth/change-password:
+    post:
+      tags: [Auth]
+      summary: Ganti password sendiri
+      description: Setelah berhasil, token saat ini dicabut sehingga pengguna perlu login ulang.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            example: { current_password: "lama", new_password: "minimal8karakter" }
+      responses:
+        '200':
+          description: Password diganti
+        '400':
+          description: Password saat ini salah
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+        '422':
+          $ref: '#/components/responses/422ValidationError'
+
+  # ============================================================
+  # USERS (ADMIN)
+  # ============================================================
+  /users:
+    get:
+      tags: [Users]
+      summary: Daftar pengguna
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Daftar pengguna
+          content:
+            application/json:
+              example: { status: success, data: [{ id: 1, email: admin@plts.com, role: admin, is_active: true }] }
+        '403':
+          $ref: '#/components/responses/403Forbidden'
+    post:
+      tags: [Users]
+      summary: Tambah pengguna
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            example: { email: dosen@plts.com, password: "minimal8karakter", role: viewer }
+      responses:
+        '201':
+          description: Pengguna dibuat
+        '403':
+          $ref: '#/components/responses/403Forbidden'
+        '409':
+          description: Email sudah terdaftar
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+
+  /users/{id}:
+    patch:
+      tags: [Users]
+      summary: Ubah role atau status aktif
+      description: Admin aktif terakhir tidak bisa diturunkan atau dinonaktifkan, dan admin tidak bisa menonaktifkan akunnya sendiri (400).
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            example: { role: admin, is_active: true }
+      responses:
+        '200':
+          description: Pengguna diperbarui
+        '400':
+          $ref: '#/components/responses/400BadRequest'
+        '403':
+          $ref: '#/components/responses/403Forbidden'
+        '404':
+          description: Pengguna tidak ditemukan
 
   # ============================================================
   # TELEMETRY (INGEST + QUERY + EXPORT)
@@ -212,6 +331,46 @@ paths:
         '401':
           $ref: '#/components/responses/401Unauthorized'
 
+  /telemetry/daily:
+    get:
+      tags: [Telemetry]
+      summary: Rekap energi harian (per hari WIB)
+      description: >
+        Energi (Wh) dihitung dari rata-rata daya per bucket 5 menit dikali 5/60 jam. Bucket tanpa data tidak
+        dijembatani, jadi energi adalah batas bawah bila `coverage` < 100. Default 7 hari terakhir, maksimal 366 hari.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: Rekap harian
+          content:
+            application/json:
+              example:
+                status: success
+                data:
+                  - date: "2026-12-01"
+                    panel_wh: 96.4
+                    load_wh: 61.2
+                    battery_in_wh: 40.1
+                    battery_out_wh: 12.3
+                    panel_pmax: 21.4
+                    battery_vmin: 11.92
+                    battery_vmax: 13.61
+                    coverage: 94.1
+                    alerts_warning: 2
+                    alerts_critical: 0
+        '400':
+          $ref: '#/components/responses/400BadRequest'
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+
   # ============================================================
   # ALERTING & THRESHOLDS
   # ============================================================
@@ -233,10 +392,11 @@ paths:
           $ref: '#/components/responses/401Unauthorized'
     put:
       tags: [Alerting & Thresholds]
-      summary: Update Ambang Batas Alert
+      summary: Update Ambang Batas Alert (admin)
       description: >
-        Mengubah batas peringatan agar server tahu kapan harus memicu notifikasi ke Telegram.
-        Memerlukan autentikasi JWT.
+        Mengubah batas peringatan. Hanya role admin. `baterai.voltage_high` dan `beban` boleh dihilangkan
+        (nilai lama dipakai). Kirim `version` dari GET; bila config sudah diubah orang lain, server membalas 409.
+        Setiap perubahan dicatat di `/alerts/config/audit`.
       security:
         - BearerAuth: []
       requestBody:
@@ -256,12 +416,44 @@ paths:
           $ref: '#/components/responses/400BadRequest'
         '401':
           $ref: '#/components/responses/401Unauthorized'
+        '403':
+          $ref: '#/components/responses/403Forbidden'
+        '409':
+          description: Config sudah diubah orang lain sejak `version` yang dikirim
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '422':
+          $ref: '#/components/responses/422ValidationError'
+
+  /alerts/config/audit:
+    get:
+      tags: [Alerting & Thresholds]
+      summary: Riwayat perubahan ambang batas
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50, maximum: 200 }
+      responses:
+        '200':
+          description: Daftar perubahan terbaru dulu
+          content:
+            application/json:
+              example:
+                status: success
+                data:
+                  - { changed_at: "2026-12-01T20:10:00+07:00", user_email: admin@plts.com, metric: baterai.voltage_low, level: warning, old_value: 12.0, new_value: 12.1 }
 
   /alerts/log:
     get:
       tags: [Alerting & Thresholds]
-      summary: Riwayat Alert yang Pernah Dikirim
-      description: Log historis notifikasi (warning/critical) untuk ditampilkan di Web Dashboard. Memerlukan autentikasi JWT.
+      summary: Riwayat episode alert
+      description: >
+        Satu baris = satu episode: dibuka saat batas terlampaui, ditutup (`resolved_at`) saat nilai kembali melewati
+        batas ditambah histeresis (0,1 V / 100 mA). Pembacaan berulang hanya memperbarui `last_seen_at`.
+        Urutan terbaru dulu; halaman berikutnya memakai `cursor` = `next_cursor`.
       security:
         - BearerAuth: []
       parameters:
@@ -274,6 +466,13 @@ paths:
         - name: level
           in: query
           schema: { type: string, enum: [warning, critical] }
+        - name: state
+          in: query
+          schema: { type: string, enum: [active, resolved] }
+        - name: cursor
+          in: query
+          description: Nilai `next_cursor` dari halaman sebelumnya
+          schema: { type: string, example: alrt_0042 }
         - name: limit
           in: query
           schema: { type: integer, default: 50, maximum: 200 }
@@ -309,62 +508,107 @@ paths:
         '401':
           $ref: '#/components/responses/401Unauthorized'
 
-  # ============================================================
-  # TELEGRAM BOT
-  # ============================================================
-  /telegram/webhook:
+  /alerts/log/{id}/ack:
     post:
-      tags: [Telegram Bot]
-      summary: Webhook Listener Telegram Bot (Inbound)
-      description: >
-        Menerima command dari Teknisi via Telegram: `/start` (pesan sambutan),
-        `/status` (kueri kondisi terkini via `GET /telemetry/latest`), dan `/help` (daftar command).
-      operationId: handleTelegramWebhook
+      tags: [Alerting & Thresholds]
+      summary: Tandai alert sudah dilihat
       security:
-        - TelegramSecretToken: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/TelegramUpdate'
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, example: alrt_0001 }
       responses:
         '200':
-          description: Respons Webhook Berhasil
-          content:
-            application/json:
-              example:
-                status: success
-                message: Command handled successfully.
-        '401':
-          description: Secret token tidak cocok, request ditolak
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiError'
+          description: Alert dengan `acknowledged_at` dan `acknowledged_by`
+        '404':
+          description: Alert tidak ditemukan
 
-  /internal/alerts/dispatch:
+  # ============================================================
+  # TELEGRAM BOT (INTERNAL, X-Service-Key)
+  # ============================================================
+  /internal/telegram/subscribers:
+    get:
+      tags: [Telegram Bot (internal)]
+      summary: Chat aktif penerima alert
+      security:
+        - ServiceKeyAuth: []
+      responses:
+        '200':
+          description: Daftar chat
+          content:
+            application/json:
+              example: { status: success, data: [{ chat_id: 123456789, username: teknisi_plts }] }
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+
+  /internal/telegram/subscribers/{chat_id}:
+    put:
+      tags: [Telegram Bot (internal)]
+      summary: Daftarkan chat (dipanggil saat /start)
+      security:
+        - ServiceKeyAuth: []
+      parameters:
+        - name: chat_id
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        content:
+          application/json:
+            example: { username: teknisi_plts }
+      responses:
+        '200':
+          description: Terdaftar
+    delete:
+      tags: [Telegram Bot (internal)]
+      summary: Berhenti menerima alert (dipanggil saat /stop)
+      security:
+        - ServiceKeyAuth: []
+      parameters:
+        - name: chat_id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200':
+          description: Dinonaktifkan
+
+  /internal/alerts/undelivered:
+    get:
+      tags: [Telegram Bot (internal)]
+      summary: Alert yang belum pernah dikirim bot
+      description: Episode alert tanpa catatan pengiriman, terlama dulu. Bot memanggil ini berkala lalu melaporkan hasilnya.
+      security:
+        - ServiceKeyAuth: []
+      parameters:
+        - name: since_minutes
+          in: query
+          schema: { type: integer, default: 60, maximum: 1440 }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 20, maximum: 100 }
+      responses:
+        '200':
+          description: Daftar alert (bentuk sama dengan item `/alerts/log`)
+
+  /internal/alerts/deliveries:
     post:
-      tags: [Telegram Bot]
-      summary: "[Internal] Push Alert ke Bot Service (Outbound)"
-      description: >
-       Dipanggil oleh proses evaluasi tresholds segera setelah
-        `POST /telemetry/ingest` menemukan parameter di luar batas normal, sehingga notifikasi
-        langsung terkirim ke Telegram tanpa menunggu perintah dari pengguna.
+      tags: [Telegram Bot (internal)]
+      summary: Catat hasil kirim alert ke satu chat
       security:
         - ServiceKeyAuth: []
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              $ref: '#/components/schemas/Alert'
+            example: { alert_id: alrt_0001, chat_id: 123456789, status: delivered }
       responses:
-        '202':
-          description: Diterima dan akan diteruskan sebagai pesan Telegram (fire-and-forget)
-        '401':
-          $ref: '#/components/responses/401Unauthorized'
-
+        '201':
+          description: Tercatat; `delivered_to_telegram` di `/alerts/log` menjadi true
+        '404':
+          description: Alert atau chat tidak ditemukan
 components:
   securitySchemes:
     DeviceKeyAuth:
@@ -381,23 +625,30 @@ components:
       type: apiKey
       in: header
       name: X-Service-Key
-      description: Dipakai server-to-server oleh proses backend saat memanggil Bot Service.
-    TelegramSecretToken:
-      type: apiKey
-      in: header
-      name: X-Telegram-Bot-Api-Secret-Token
-      description: Secret yang didaftarkan saat `setWebhook` ke Telegram, untuk memastikan request memang berasal dari Telegram.
+      description: Dipakai Telegram bot saat memanggil endpoint `/internal` di backend (env `SERVICE_API_KEY`).
 
   schemas:
     # ---------- Generic ----------
     ApiError:
       type: object
+      description: Format error FastAPI. Dipakai semua error kecuali 422.
       properties:
-        status:
+        detail:
           type: string
-          enum: [fail]
-        message:
-          type: string
+          example: Token tidak valid atau sudah expired.
+
+    ValidationError:
+      type: object
+      description: Error validasi query/body (422). `loc` menunjuk field yang salah.
+      properties:
+        detail:
+          type: array
+          items:
+            type: object
+            properties:
+              loc: { type: array, items: { oneOf: [{ type: string }, { type: integer }] }, example: [body, email] }
+              msg: { type: string }
+              type: { type: string }
 
     # ---------- Auth ----------
     LoginRequest:
@@ -425,6 +676,9 @@ components:
           type: string
           enum: [bearer]
           example: "bearer"
+        role:
+          type: string
+          enum: [admin, viewer]
 
     LogoutResponse:
       type: object
@@ -443,7 +697,7 @@ components:
       properties:
         voltage: { type: number, format: float, description: Volt (V), example: 13.65 }
         current: { type: number, format: float, description: "mA. Boleh negatif khusus baterai (discharge).", example: 1021.90 }
-        power: { type: number, format: float, description: "W atau mW. Boleh negatif khusus baterai (discharge).", example: 13.85 }
+        power: { type: number, format: float, description: "Watt (W). Boleh negatif khusus baterai (discharge).", example: 13.85 }
 
     TelemetryMetrics:
       type: object
@@ -486,6 +740,16 @@ components:
               type: string
               enum: [normal, warning, critical]
               description: Hasil evaluasi terhadap ambang batas di `/alerts/config`.
+            causes:
+              type: array
+              description: Metrik yang membuat status tidak normal (kosong bila normal)
+              items:
+                type: object
+                properties:
+                  metric: { type: string, example: baterai.voltage }
+                  level: { type: string, enum: [warning, critical] }
+                  value: { type: number }
+                  threshold: { type: number }
             last_updated: { type: string, format: date-time }
       example:
         status: success
@@ -523,6 +787,9 @@ components:
             points:
               type: array
               items: { $ref: '#/components/schemas/HistoryPoint' }
+            truncated:
+              type: boolean
+              description: True bila titik melebihi `limit`; yang dikirim adalah `limit` titik TERBARU
       example:
         status: success
         data:
@@ -558,11 +825,27 @@ components:
               description: Satuan Volt (V).
             discharge_current:
               allOf: [{ $ref: '#/components/schemas/ThresholdLevel' }]
-              description: Satuan mA. Nilai negatif (arah keluar dari baterai).
+              description: Satuan mA. Nilai negatif (arah keluar dari baterai), semakin negatif semakin buruk.
+            voltage_high:
+              allOf: [{ $ref: '#/components/schemas/ThresholdLevel' }]
+              description: Satuan Volt (V). Semakin tinggi semakin buruk (critical > warning).
+        beban:
+          type: object
+          properties:
+            current_high:
+              allOf: [{ $ref: '#/components/schemas/ThresholdLevel' }]
+              description: Satuan mA. Semakin tinggi semakin buruk (critical > warning).
+        version:
+          type: string
+          description: Versi config dari GET; kirim saat PUT untuk deteksi perubahan bersamaan (409).
       example:
         baterai:
           voltage_low: { warning: 12.0, critical: 11.5 }
           discharge_current: { warning: -1500, critical: -3000 }
+          voltage_high: { warning: 14.6, critical: 15.0 }
+        beban:
+          current_high: { warning: 2000, critical: 3000 }
+        version: "2026-12-01T20:10:00.123456+07:00"
 
     ThresholdsResponse:
       type: object
@@ -579,7 +862,12 @@ components:
         metric: { type: string, example: baterai.voltage }
         value: { type: number }
         threshold: { type: number }
-        message: { type: string, example: Tegangan baterai di bawah ambang aman }
+        message: { type: string, example: Tegangan baterai rendah melewati batas peringatan }
+        state: { type: string, enum: [active, resolved] }
+        last_seen_at: { type: string, format: date-time, nullable: true }
+        resolved_at: { type: string, format: date-time, nullable: true }
+        acknowledged_at: { type: string, format: date-time, nullable: true }
+        acknowledged_by: { type: string, nullable: true, example: admin@plts.com }
         delivered_to_telegram: { type: boolean }
 
     AlertsLogResponse:
@@ -592,14 +880,16 @@ components:
             alerts:
               type: array
               items: { $ref: '#/components/schemas/Alert' }
+            next_cursor: { type: string, nullable: true, example: alrt_0042 }
 
     # ---------- System ----------
     SystemStatus:
       type: object
       properties:
         device_online: { type: boolean }
-        ingest_last_seen: { type: string, format: date-time }
-        api_version: { type: string, example: "1.2.0" }
+        ingest_last_seen: { type: string, format: date-time, nullable: true, description: null bila belum ada data }
+        api_version: { type: string, example: "1.3.0" }
+        server_now: { type: string, format: date-time, description: Waktu server (WIB) untuk mengoreksi jam klien }
 
     SystemStatusResponse:
       type: object
@@ -607,34 +897,30 @@ components:
         status: { type: string, enum: [success] }
         data: { $ref: '#/components/schemas/SystemStatus' }
 
-    # ---------- Telegram ----------
-    TelegramUpdate:
-      type: object
-      properties:
-        update_id: { type: integer }
-        message:
-          type: object
-          properties:
-            message_id: { type: integer }
-            text:
-              type: string
-              example: "/status"
-              description: "Command: /start, /status, /help."
-            chat:
-              type: object
-              properties:
-                id: { type: integer, example: 123456789 }
 
   responses:
     400BadRequest:
-      description: Payload request tidak valid
+      description: Permintaan tidak masuk akal (mis. `from` >= `to`, urutan ambang salah)
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/ApiError'
           example:
-            status: fail
-            message: Format data yang dikirim tidak sesuai spesifikasi.
+            detail: Parameter `from` harus lebih awal dari `to`.
+    403Forbidden:
+      description: Login berhasil tapi role tidak cukup (bukan admin)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            detail: Hanya admin yang boleh melakukan ini.
+    422ValidationError:
+      description: Format query/body tidak valid
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ValidationError'
     401Unauthorized:
       description: Kredensial tidak valid (API Key / JWT Token / Secret Token)
       content:
@@ -642,5 +928,4 @@ components:
           schema:
             $ref: '#/components/schemas/ApiError'
           example:
-            status: fail
-            message: Akses ditolak. Kredensial tidak valid.
+            detail: Token tidak valid atau sudah expired.
